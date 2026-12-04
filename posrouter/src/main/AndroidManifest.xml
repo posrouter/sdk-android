@@ -9,6 +9,10 @@
     <!-- Granted via Settings → Display over other apps; exempts background Activity starts (API 29+). -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
+    <!-- USB link (POSRouterConfig.usbLink): POS = USB host, terminal = Android Open Accessory. Optional hardware. -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+    <uses-feature android:name="android.hardware.usb.accessory" android:required="false" />
+
     <!--
       Merged into host apps (GoMenu, etc.). Without these, Android 11+ hides the kiosk from
       getPackageInfo / resolveActivity, so local_posrouter_kiosk looks "not installed"
@@ -31,6 +35,38 @@
     </queries>
 
     <application>
+        <!-- USB link attach handlers; both start disabled and are enabled at runtime for the role in use. -->
+        <activity
+            android:name=".usb.UsbHostAttachActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/posrouter_usb_device_filter" />
+        </activity>
+        <activity
+            android:name=".usb.UsbAccessoryAttachActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_ACCESSORY_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_ACCESSORY_ATTACHED"
+                android:resource="@xml/posrouter_usb_accessory_filter" />
+        </activity>
+
         <service
             android:name=".terminal.LensingTerminalService"
             android:exported="false"

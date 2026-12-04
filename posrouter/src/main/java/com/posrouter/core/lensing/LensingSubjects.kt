@@ -81,6 +81,22 @@ internal object LensingSubjects {
         return trimmed.ifEmpty { SUB_MERCHANT_PLACEHOLDER }
     }
 
+    /** `lensing.ACQ.MID.SUB.TID` — the lane a USB peer announces in its hello. */
+    fun namespace(scope: LensingSubjectScope): String = namespacePrefix(scope)
+
+    /** NATS-style match: `*` = one token, `>` = one or more trailing tokens. */
+    fun matches(pattern: String, subject: String): Boolean {
+        if (pattern == subject) return true
+        val p = pattern.split('.')
+        val s = subject.split('.')
+        for (i in p.indices) {
+            if (p[i] == ">") return s.size > i
+            if (i >= s.size) return false
+            if (p[i] != "*" && p[i] != s[i]) return false
+        }
+        return p.size == s.size
+    }
+
     private fun verbSubject(scope: LensingSubjectScope, verb: String): String =
         "${namespacePrefix(scope)}.$verb"
 

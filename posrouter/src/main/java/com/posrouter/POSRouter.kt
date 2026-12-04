@@ -582,6 +582,34 @@ object POSRouter {
      * Re-runs Gateway discovery and opens a fresh NATS session.
      * Use from Setup / Reconnect when the UI is stuck non-CONNECTED.
      */
+    /** Current USB link state (see [POSRouterConfig.usbLink]). Never throws. */
+    fun usbLinkStatus(): UsbLinkStatus {
+        val snap = com.posrouter.core.usb.UsbLink.snapshot()
+        val ownLane = LensingContextHolder.config?.let {
+            runCatching {
+                com.posrouter.core.lensing.LensingSubjects.namespace(
+                    com.posrouter.core.lensing.LensingSubjectScope.fromConfig(it)
+                )
+            }.getOrNull()
+        }
+        return UsbLinkStatus(
+            enabled = snap.enabled,
+            role = snap.role?.name?.lowercase(),
+            connected = snap.connected,
+            peerTerminalId = snap.peerNamespace?.substringAfterLast('.'),
+            servesThisLane = snap.connected && ownLane != null && snap.peerNamespace == ownLane,
+            detail = snap.detail
+        )
+    }
+
+    /**
+     * POS side: look for a USB terminal now, including devices never paired before (Android asks for USB
+     * permission). No-op when the link is disabled.
+     */
+    fun connectUsbTerminal() {
+        com.posrouter.core.usb.UsbLink.connectNow()
+    }
+
     fun reconnectLensing() {
         val config = LensingContextHolder.config ?: return
         LensingProtocolEngine.start(config, force = true)

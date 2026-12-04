@@ -12,9 +12,9 @@ import com.posrouter.WireStatusQuery
 import com.posrouter.core.local.LocalAcquirerLauncher
 import com.posrouter.core.local.LocalReachabilityCache
 import com.posrouter.core.registry.AcquirerRegistry
+import com.posrouter.core.usb.UsbLink
 import io.nats.client.Connection
 import io.nats.client.Dispatcher
-import io.nats.client.Message
 import io.nats.client.Nats
 import io.nats.client.Options
 import com.posrouter.POSRouterCallback
@@ -57,6 +57,13 @@ internal object LensingProtocolEngine {
     /** Suppress marking claims from our own NATS publish (subscriber echo). */
     private val ownClaimedEchoKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val subscribedResultScopes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /**
+     * Same subjects the NATS dispatcher subscribes, kept independently of the NATS connection so frames
+     * arriving over the USB link reach the identical handlers (pattern → handler(payload, replyTo)).
+     */
+    private val localSubscriptions = java.util.concurrent.ConcurrentHashMap<String, (String, String?) -> Unit>()
+
+    @Volatile private var localLaneKey: String? = null
 
     fun start(config: POSRouterConfig, force: Boolean = false) {
         if (!force && activeConfig == config && state in ACTIVE_LENSING_STATES) {
@@ -67,6 +74,14 @@ internal object LensingProtocolEngine {
         val generation = ++startGeneration
         shutdownConnection()
         subscriptionScope = LensingSubjectScope.fromConfig(config)
+        // Only a lane change drops local handlers: a forced reconnect must not orphan in-flight query inboxes.
+        val laneKey = LensingSubjects.namespace(LensingSubjectScope.fromConfig(config)) + "|" + config.terminalMode
+        if (laneKey != localLaneKey) {
+            localSubscriptions.clear()
+            localLaneKey = laneKey
+        }
+        registerLocalSubscriptions(LensingSubjectScope.fromConfig(config))
+        startUsbLink(config)
         setState(LensingState.DISCOVERING)
 
         scope.launch {
@@ -176,7 +191,7 @@ internal object LensingProtocolEngine {
         if (!changed && failure == null) return
         if (changed) {
             state = newState
-            TerminalEventDispatcher.dispatchLensingState(newState, failure)
+            TerminalEventDispatcher.dispatchLensingState(currentState(), failure)
             if (LensingContextHolder.config?.terminalMode == true) {
                 com.posrouter.terminal.TerminalNotificationRefresher.refresh()
             }
@@ -261,7 +276,43 @@ internal object LensingProtocolEngine {
         }
     }
 
-    fun currentState(): LensingState = state
+    /** USB link up counts as connected: the terminal is reachable even with NATS down. */
+    fun currentState(): LensingState = if (UsbLink.isUp()) LensingState.CONNECTED else state
+
+    private fun startUsbLink(config: POSRouterConfig) {
+        val ctx = LensingContextHolder.applicationContext ?: return
+        UsbLink.configureComponents(ctx, config.usbLink, config.terminalMode)
+        if (!config.usbLink) {
+            UsbLink.stop()
+            return
+        }
+        UsbLink.start(
+            ctx,
+            if (config.terminalMode) UsbLink.Role.ACCESSORY else UsbLink.Role.HOST,
+            LensingSubjects.namespace(LensingSubjectScope.fromConfig(config)),
+            onFrame = ::handleUsbFrame,
+            onLinkChanged = ::onUsbLinkChanged
+        )
+    }
+
+    private fun handleUsbFrame(subject: String, replyTo: String?, payload: String) {
+        var handled = false
+        localSubscriptions.forEach { (pattern, handler) ->
+            if (LensingSubjects.matches(pattern, subject)) {
+                handled = true
+                handler(payload, replyTo)
+            }
+        }
+        if (!handled) Log.d(TAG, "USB frame on $subject: no local subscriber")
+    }
+
+    private fun onUsbLinkChanged() {
+        Log.i(TAG, "USB link ${if (UsbLink.isUp()) "up" else "down"} (NATS state=$state)")
+        TerminalEventDispatcher.dispatchLensingState(currentState())
+        if (LensingContextHolder.config?.terminalMode == true) {
+            com.posrouter.terminal.TerminalNotificationRefresher.refresh()
+        }
+    }
 
     fun publishClaimed(wire: WirePaymentRequest) {
         val claim = PaymentClaim(wire.terminalId, wire.orderId, wire.attemptId)
@@ -278,8 +329,9 @@ internal object LensingProtocolEngine {
         val targetSubject = LensingSubjects.paySubject(LensingSubjectScope.fromWire(request))
         val payloadBytes = request.toJsonString().toByteArray(Charsets.UTF_8)
 
+        val viaUsb = UsbLink.servesNamespace(LensingSubjects.namespace(LensingSubjectScope.fromWire(request)))
         val connection = natsConnection
-        if (connection == null || state != LensingState.CONNECTED) {
+        if (!viaUsb && (connection == null || state != LensingState.CONNECTED)) {
             // Fail now instead of queueing (1.6.17): a pay replayed after the initiator already gave up
             // would reach the terminal with nobody waiting — a charge with no order. A void cannot be
             // queued behind it (publishVoid needs a live connection), so the pay must not be queued either.
@@ -296,8 +348,23 @@ internal object LensingProtocolEngine {
 
         ensureSubscriptionsForWire(request)
 
+        // One pipe per pay (never both): the terminal claims on whichever copy lands first, but a second
+        // copy over the other pipe is still a second pay message — keep the 1.6.17 "one sale one charge".
+        if (viaUsb) {
+            if (UsbLink.send(targetSubject, null, request.toJsonString())) {
+                Log.i(TAG, "Pay dispatched on USB for order ${request.orderId} attempt ${request.attemptId}")
+                return
+            }
+            if (connection == null || state != LensingState.CONNECTED) {
+                PaymentAttemptRegistry.close(request.terminalId, request.orderId, request.attemptId)
+                callback.onError(POSRouterError("PUBLISH_FAILED", "USB terminal link dropped while sending"))
+                return
+            }
+            Log.w(TAG, "USB send failed for order ${request.orderId}; falling back to NATS")
+        }
+
         try {
-            connection.publish(targetSubject, payloadBytes)
+            connection!!.publish(targetSubject, payloadBytes)
             Log.i(TAG, "Pay dispatched on NATS for order ${request.orderId} attempt ${request.attemptId}")
         } catch (e: Exception) {
             // Reported as failed → must not be re-sent later behind the caller's back (see above).
@@ -310,8 +377,9 @@ internal object LensingProtocolEngine {
         val targetSubject = LensingSubjects.refundSubject(request.subjectScope())
         val payloadBytes = request.toJsonString().toByteArray(Charsets.UTF_8)
 
+        val viaUsb = UsbLink.servesNamespace(LensingSubjects.namespace(request.subjectScope()))
         val connection = natsConnection
-        if (connection == null || state != LensingState.CONNECTED) {
+        if (!viaUsb && (connection == null || state != LensingState.CONNECTED)) {
             if (state == LensingState.IDLE || state == LensingState.FAILED) {
                 callback.onError(POSRouterError("NOT_INITIALIZED", "Lensing engine not connected"))
             } else {
@@ -322,9 +390,24 @@ internal object LensingProtocolEngine {
         }
 
         RefundAttemptRegistry.store(request, callback)
+        // Initiator must hear the terminal's .result for this lane over USB too.
+        registerResultSubscription(request.subjectScope())
+
+        if (viaUsb) {
+            if (UsbLink.send(targetSubject, null, request.toJsonString())) {
+                Log.i(TAG, "Refund dispatched on USB for order ${request.orderId} attempt ${request.attemptId}")
+                return
+            }
+            if (connection == null || state != LensingState.CONNECTED) {
+                RefundAttemptRegistry.close(request)
+                callback.onError(POSRouterError("PUBLISH_FAILED", "USB terminal link dropped while sending refund"))
+                return
+            }
+            Log.w(TAG, "USB send failed for refund ${request.orderId}; falling back to NATS")
+        }
 
         try {
-            connection.publish(targetSubject, payloadBytes)
+            connection!!.publish(targetSubject, payloadBytes)
             Log.i(TAG, "Refund dispatched on NATS for order ${request.orderId} attempt ${request.attemptId}")
         } catch (e: Exception) {
             RefundAttemptRegistry.close(request)
@@ -363,22 +446,26 @@ internal object LensingProtocolEngine {
 
     fun publishVoid(request: PaymentVoidRequest): Boolean {
         val connection = natsConnection
-        if (connection == null || state != LensingState.CONNECTED) {
-            Log.w(TAG, "Cannot publish void: NATS not connected")
+        val nats = connection != null && state == LensingState.CONNECTED
+        val usb = UsbLink.isUp()
+        if (!nats && !usb) {
+            Log.w(TAG, "Cannot publish void: neither NATS nor USB link connected")
             return false
         }
         VoidedAttemptRegistry.mark(request.terminalId, request.orderId, request.attemptId)
-        return try {
-            publishToSubject(LensingSubjects.voidSubject(request.subjectScope()), request.toJsonString())
-            Log.i(
-                TAG,
-                "Void published for order ${request.orderId} attempt ${request.attemptId}"
-            )
+        // Both pipes: the terminal drops the duplicate (VoidedAttemptRegistry), and a void must not be lost.
+        val subject = LensingSubjects.voidSubject(request.subjectScope())
+        val payload = request.toJsonString()
+        val sentUsb = usb && UsbLink.send(subject, null, payload)
+        val sentNats = nats && try {
+            connection!!.publish(subject, payload.toByteArray(Charsets.UTF_8))
             true
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to publish void for order ${request.orderId}", e)
+            Log.w(TAG, "Failed to publish void on NATS for order ${request.orderId}", e)
             false
         }
+        Log.i(TAG, "Void for order ${request.orderId} attempt ${request.attemptId}: usb=$sentUsb nats=$sentNats")
+        return sentUsb || sentNats
     }
 
     internal fun acknowledgeInitiatorVoid(voidReq: PaymentVoidRequest, session: WirePaymentRequest?) {
@@ -420,45 +507,44 @@ internal object LensingProtocolEngine {
             ?.onClaimed(claim.orderId, claim.attemptId)
     }
 
-    private fun setupTerminalSubscriptions(subjectScope: LensingSubjectScope) {
-        val connection = natsConnection ?: return
-        val subDispatcher = dispatcher ?: connection.createDispatcher { }.also { dispatcher = it }
-
-        subDispatcher.subscribe(LensingSubjects.claimedSubject(subjectScope)) { msg ->
-            PaymentClaim.fromJson(String(msg.data, Charsets.UTF_8))?.let { claim ->
+    /** Subject → handler for this device's own lane; shared by the NATS dispatcher and the USB link. */
+    private fun laneHandlers(subjectScope: LensingSubjectScope): Map<String, (String, String?) -> Unit> {
+        val m = LinkedHashMap<String, (String, String?) -> Unit>()
+        m[LensingSubjects.claimedSubject(subjectScope)] = { data, _ ->
+            PaymentClaim.fromJson(data)?.let { claim ->
                 val echoKey = PaymentAttemptKey(claim.terminalId, claim.orderId, claim.attemptId)
                     .storageKey()
                 if (ownClaimedEchoKeys.remove(echoKey)) {
                     Log.d(TAG, "Ignored own claimed echo for order ${claim.orderId}")
-                    return@let
+                } else {
+                    handleRemoteClaim(claim)
+                    Log.i(TAG, "Payment UI claimed by remote for order ${claim.orderId} attempt ${claim.attemptId}")
                 }
-                handleRemoteClaim(claim)
-                Log.i(TAG, "Payment UI claimed by remote for order ${claim.orderId} attempt ${claim.attemptId}")
             }
         }
-
-        subDispatcher.subscribe(LensingSubjects.paySubject(subjectScope)) { msg ->
-            handleIncomingPay(String(msg.data, Charsets.UTF_8))
-        }
-
-        subDispatcher.subscribe(LensingSubjects.resultSubject(subjectScope)) { msg ->
-            handleIncomingResult(String(msg.data, Charsets.UTF_8))
-        }
-
-        subDispatcher.subscribe(LensingSubjects.voidSubject(subjectScope)) { msg ->
-            handleIncomingVoid(String(msg.data, Charsets.UTF_8))
-        }
-
-        subDispatcher.subscribe(LensingSubjects.refundSubject(subjectScope)) { msg ->
-            handleIncomingRefund(String(msg.data, Charsets.UTF_8))
-        }
-
+        m[LensingSubjects.paySubject(subjectScope)] = { data, _ -> handleIncomingPay(data) }
+        m[LensingSubjects.resultSubject(subjectScope)] = { data, _ -> handleIncomingResult(data) }
+        m[LensingSubjects.voidSubject(subjectScope)] = { data, _ -> handleIncomingVoid(data) }
+        m[LensingSubjects.refundSubject(subjectScope)] = { data, _ -> handleIncomingRefund(data) }
         if (LensingContextHolder.config?.terminalMode == true) {
-            subDispatcher.subscribe(LensingSubjects.querySubject(subjectScope)) { msg ->
-                handleIncomingQuery(msg)
-            }
-            subDispatcher.subscribe(LensingSubjects.merchantQueryWildcard(subjectScope)) { msg ->
-                handleIncomingQuery(msg)
+            m[LensingSubjects.querySubject(subjectScope)] = { data, replyTo -> handleIncomingQuery(data, replyTo) }
+            m[LensingSubjects.merchantQueryWildcard(subjectScope)] = { data, replyTo -> handleIncomingQuery(data, replyTo) }
+        }
+        return m
+    }
+
+    private fun registerLocalSubscriptions(subjectScope: LensingSubjectScope) {
+        laneHandlers(subjectScope).forEach { (subject, handler) -> localSubscriptions.putIfAbsent(subject, handler) }
+    }
+
+    private fun setupTerminalSubscriptions(subjectScope: LensingSubjectScope) {
+        val connection = natsConnection ?: return
+        val subDispatcher = dispatcher ?: connection.createDispatcher { }.also { dispatcher = it }
+
+        laneHandlers(subjectScope).forEach { (subject, handler) ->
+            localSubscriptions.putIfAbsent(subject, handler)
+            subDispatcher.subscribe(subject) { msg ->
+                handler(String(msg.data, Charsets.UTF_8), msg.replyTo)
             }
         }
 
@@ -470,8 +556,8 @@ internal object LensingProtocolEngine {
      * querier can tell "nobody knows" from a real answer. Each answer goes to the querier's inbox
      * and is re-broadcast on `.result` so every participant can reconcile.
      */
-    private fun handleIncomingQuery(msg: Message) {
-        val query = WireStatusQuery.fromJson(String(msg.data, Charsets.UTF_8)) ?: run {
+    private fun handleIncomingQuery(data: String, replyToSubject: String?) {
+        val query = WireStatusQuery.fromJson(data) ?: run {
             Log.w(TAG, "Ignoring unparseable status query")
             return
         }
@@ -484,7 +570,7 @@ internal object LensingProtocolEngine {
             Log.d(TAG, "Status query ${query.queryId} order=${query.orderId}: unknown here, not answering")
             return
         }
-        val replyTo = msg.replyTo?.takeIf { it.isNotBlank() }
+        val replyTo = replyToSubject?.takeIf { it.isNotBlank() }
         records.forEach { record ->
             val answer = record.copy(metadata = record.metadata + (StatusQueryResult.META_QUERY_ID to query.queryId))
             val payload = answer.toJsonString()
@@ -503,60 +589,80 @@ internal object LensingProtocolEngine {
      */
     fun dispatchStatusQuery(query: WireStatusQuery, timeoutMs: Long, callback: StatusQueryCallback) {
         val connection = natsConnection
-        if (connection == null || state != LensingState.CONNECTED) {
+        val nats = connection != null && state == LensingState.CONNECTED
+        val usb = UsbLink.isUp()
+        if (!nats && !usb) {
             mainScope.launch {
                 callback.onError(POSRouterError("NOT_CONNECTED", "Lensing engine not connected"))
             }
             return
         }
-        val subDispatcher = dispatcher ?: connection.createDispatcher { }.also { dispatcher = it }
 
         val answers = java.util.concurrent.ConcurrentHashMap<String, PaymentResult>()
-        val inbox = connection.createInbox()
-        val subscription = try {
-            subDispatcher.subscribe(inbox) { msg ->
-                // Server answers 503 "no responders" on the inbox when no terminal is subscribed.
-                if (msg.isStatusMessage || msg.data == null || msg.data.isEmpty()) {
-                    Log.d(TAG, "Status query ${query.queryId}: inbox status ${msg.status?.code}")
-                    return@subscribe
+        val onAnswer: (String) -> Unit = handler@{ data ->
+            val answer = runCatching { PaymentResult.fromJson(data) }.getOrNull() ?: return@handler
+            if (!answer.orderId.equals(query.orderId, ignoreCase = true)) return@handler
+            val answeredQuery = answer.metadata[StatusQueryResult.META_QUERY_ID]
+            if (answeredQuery != null && answeredQuery != query.queryId) return@handler
+            val key = "${answer.terminalId}|${answer.orderId}|${answer.attemptId}"
+            if (answers.putIfAbsent(key, answer) != null) return@handler
+            PaymentResultDispatcher.deliver(
+                answer,
+                PaymentResultSource.NATS_INBOUND,
+                publishNats = false,
+                dispatchTerminal = false
+            )
+            mainScope.launch { callback.onAnswer(answer) }
+        }
+
+        // One reply subject for both pipes; the USB peer answers on it over USB, NATS responders over NATS.
+        val inbox = if (nats) connection!!.createInbox() else "_INBOX.usb.${java.util.UUID.randomUUID().toString().replace("-", "")}"
+        localSubscriptions[inbox] = { data, _ -> onAnswer(data) }
+
+        var natsSub: io.nats.client.Subscription? = null
+        var natsDispatcher: Dispatcher? = null
+        if (nats) {
+            val subDispatcher = dispatcher ?: connection!!.createDispatcher { }.also { dispatcher = it }
+            natsDispatcher = subDispatcher
+            natsSub = try {
+                subDispatcher.subscribe(inbox) { msg ->
+                    // Server answers 503 "no responders" on the inbox when no terminal is subscribed.
+                    if (msg.isStatusMessage || msg.data == null || msg.data.isEmpty()) {
+                        Log.d(TAG, "Status query ${query.queryId}: inbox status ${msg.status?.code}")
+                        return@subscribe
+                    }
+                    onAnswer(String(msg.data, Charsets.UTF_8))
                 }
-                val answer = runCatching { PaymentResult.fromJson(String(msg.data, Charsets.UTF_8)) }
-                    .getOrNull() ?: return@subscribe
-                if (!answer.orderId.equals(query.orderId, ignoreCase = true)) return@subscribe
-                val answeredQuery = answer.metadata[StatusQueryResult.META_QUERY_ID]
-                if (answeredQuery != null && answeredQuery != query.queryId) return@subscribe
-                val key = "${answer.terminalId}|${answer.orderId}|${answer.attemptId}"
-                if (answers.putIfAbsent(key, answer) != null) return@subscribe
-                PaymentResultDispatcher.deliver(
-                    answer,
-                    PaymentResultSource.NATS_INBOUND,
-                    publishNats = false,
-                    dispatchTerminal = false
-                )
-                mainScope.launch { callback.onAnswer(answer) }
+            } catch (e: Exception) {
+                Log.w(TAG, "Status query ${query.queryId}: NATS inbox subscribe failed", e)
+                null
             }
-        } catch (e: Exception) {
-            mainScope.launch {
-                callback.onError(POSRouterError("SUBSCRIBE_FAILED", e.message ?: "Failed to subscribe query inbox"))
-            }
-            return
         }
 
         val subject = LensingSubjects.querySubject(query.subjectScope())
-        try {
-            connection.publish(subject, inbox, query.toJsonString().toByteArray(Charsets.UTF_8))
-            Log.i(TAG, "Status query ${query.queryId} published on $subject order=${query.orderId}")
+        val payload = query.toJsonString()
+        val sentUsb = usb && UsbLink.send(subject, inbox, payload)
+        val sentNats = natsSub != null && try {
+            connection!!.publish(subject, inbox, payload.toByteArray(Charsets.UTF_8))
+            true
         } catch (e: Exception) {
-            runCatching { subDispatcher.unsubscribe(subscription) }
+            Log.w(TAG, "Status query ${query.queryId}: NATS publish failed", e)
+            false
+        }
+        if (!sentUsb && !sentNats) {
+            localSubscriptions.remove(inbox)
+            natsSub?.let { sub -> runCatching { natsDispatcher?.unsubscribe(sub) } }
             mainScope.launch {
-                callback.onError(POSRouterError("PUBLISH_FAILED", e.message ?: "Failed to publish status query"))
+                callback.onError(POSRouterError("PUBLISH_FAILED", "Failed to publish status query"))
             }
             return
         }
+        Log.i(TAG, "Status query ${query.queryId} published on $subject order=${query.orderId} usb=$sentUsb nats=$sentNats")
 
         mainScope.launch {
             delay(timeoutMs)
-            runCatching { subDispatcher.unsubscribe(subscription) }
+            localSubscriptions.remove(inbox)
+            natsSub?.let { sub -> runCatching { natsDispatcher?.unsubscribe(sub) } }
             val collected = answers.values.sortedBy {
                 it.metadata[StatusQueryResult.META_FINALIZED_AT]?.toLongOrNull() ?: 0L
             }
@@ -568,6 +674,14 @@ internal object LensingProtocolEngine {
     /** Initiator must listen on the pay wire namespace (V1.6 subject) for remote `.result`. */
     private fun ensureSubscriptionsForWire(wire: WirePaymentRequest) {
         val scope = LensingSubjectScope.fromWire(wire)
+        registerResultSubscription(scope)
+        localSubscriptions.putIfAbsent(LensingSubjects.claimedSubject(scope)) { data, _ ->
+            PaymentClaim.fromJson(data)?.let { claim ->
+                PaymentClaimRegistry.markClaimed(claim)
+                PaymentAttemptRegistry.callbackFor(claim.terminalId, claim.orderId, claim.attemptId)
+                    ?.onClaimed(claim.orderId, claim.attemptId)
+            }
+        }
         val key = resultScopeKey(scope)
         if (!subscribedResultScopes.add(key)) return
         val connection = natsConnection ?: return
@@ -585,6 +699,11 @@ internal object LensingProtocolEngine {
             }
         }
         Log.i(TAG, "Subscribed result + claimed subjects for initiator scope $key")
+    }
+
+    /** Local (USB) result subscription for an initiator lane; NATS side is handled by the callers as before. */
+    private fun registerResultSubscription(scope: LensingSubjectScope) {
+        localSubscriptions.putIfAbsent(LensingSubjects.resultSubject(scope)) { data, _ -> handleIncomingResult(data) }
     }
 
     private fun resultScopeKey(scope: LensingSubjectScope): String =
@@ -828,7 +947,13 @@ internal object LensingProtocolEngine {
         }
     }
 
+    /**
+     * Results, claims and query answers go out on every live pipe: the USB peer and any NATS participant
+     * (another POS on the same lane, the gateway) all need them, and every receiver dedupes
+     * (PaymentResultLedger / claim registry), so a double copy is harmless while a lost one is not.
+     */
     private fun publishToSubject(subject: String, payload: String) {
+        if (UsbLink.isUp()) UsbLink.send(subject, null, payload)
         val connection = natsConnection ?: return
         try {
             connection.publish(subject, payload.toByteArray(Charsets.UTF_8))

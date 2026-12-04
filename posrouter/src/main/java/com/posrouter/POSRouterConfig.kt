@@ -39,5 +39,13 @@ data class POSRouterConfig(
      * Deeplink scheme for [RoutePreference.LOCAL_POSROUTER_KIOSK] charges
      * (default `posrouter-kiosk` → `posrouter-kiosk://charge`).
      */
-    val localKioskScheme: String? = null
+    val localKioskScheme: String? = null,
+    /**
+     * Direct USB link between POS and terminal (1.6.21). POS side (terminalMode=false) acts as USB host
+     * and switches the attached terminal into Android Open Accessory mode; terminal side
+     * (terminalMode=true) accepts it. While the link is up, pay/refund for the terminal's lane go over
+     * USB instead of NATS; results/claims/voids go over both (receivers already dedupe). NATS keeps
+     * running alongside. Default off.
+     */
+    val usbLink: Boolean = false
 )

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- A terminal already switched to accessory mode (Android Open Accessory, Google VID 0x18D1). -->
+    <usb-device vendor-id="6353" product-id="11520" />
+    <usb-device vendor-id="6353" product-id="11521" />
+    <!-- An Android terminal before the switch: MTP / PTP / ADB interface. -->
+    <usb-device class="255" subclass="255" protocol="0" />
+    <usb-device class="6" subclass="1" protocol="1" />
+    <usb-device class="255" subclass="66" protocol="1" />
+</resources>
