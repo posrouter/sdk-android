@@ -598,6 +598,7 @@ object POSRouter {
             connected = snap.connected,
             peerTerminalId = snap.peerNamespace?.substringAfterLast('.'),
             servesThisLane = snap.connected && ownLane != null && snap.peerNamespace == ownLane,
+            tunnelAvailable = snap.peerTunnel,
             detail = snap.detail
         )
     }
@@ -608,6 +609,17 @@ object POSRouter {
      */
     fun connectUsbTerminal() {
         com.posrouter.core.usb.UsbLink.connectNow()
+    }
+
+    /**
+     * POS side: loopback HTTP CONNECT proxy (127.0.0.1:port) that relays through the USB terminal's internet.
+     * Route only your own server hosts through it, and only when this device is offline; the terminal also
+     * refuses hosts outside its [POSRouterConfig.usbTunnelHosts]. Null when the link is off / terminal mode.
+     */
+    fun usbTunnelProxyPort(): Int? {
+        val cfg = LensingContextHolder.config ?: return null
+        if (!cfg.usbLink || cfg.terminalMode) return null
+        return com.posrouter.core.usb.UsbTunnel.ensureProxy()
     }
 
     fun reconnectLensing() {

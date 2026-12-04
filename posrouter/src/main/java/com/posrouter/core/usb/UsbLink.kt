@@ -75,6 +75,7 @@ internal object UsbLink {
         val enabled: Boolean,
         val role: Role?,
         val connected: Boolean,
+        val peerTunnel: Boolean,
         val peerNamespace: String?,
         val detail: String
     )
@@ -116,7 +117,7 @@ internal object UsbLink {
             if (localNamespace != namespace) {
                 localNamespace = namespace
                 // Peer routes by our namespace (it arrived in our hello) — re-announce on the open session.
-                session?.write(UsbFrameCodec.hello(roleName(role), namespace))
+                session?.write(UsbFrameCodec.hello(roleName(role), namespace, UsbTunnel.acceptsTunnels))
             }
             if (session == null) detail = if (role == Role.HOST) "Waiting for USB terminal" else "Waiting for USB POS"
             registerReceiver(ctx)
@@ -141,6 +142,18 @@ internal object UsbLink {
     fun servesNamespace(namespace: String): Boolean =
         session?.let { !it.closed && it.peerHello && it.peerNamespace == namespace } == true
 
+    /** Link up and the peer offered to relay TCP for us (it has a tunnel allow-list). */
+    fun peerAcceptsTunnel(): Boolean = session?.let { !it.closed && it.peerHello && it.peerTunnel } == true
+
+    /** Raw control/tunnel frame; false when the link is not up. */
+    fun sendFrame(body: JSONObject): Boolean {
+        val s = session ?: return false
+        if (s.closed || !s.peerHello) return false
+        val ok = s.write(UsbFrameCodec.encode(body))
+        if (!ok) closeSession("write failed")
+        return ok
+    }
+
     fun send(subject: String, replyTo: String?, payload: String): Boolean {
         val s = session ?: return false
         if (s.closed || !s.peerHello) return false
@@ -160,6 +173,7 @@ internal object UsbLink {
             enabled = role != null,
             role = role,
             connected = isUp(),
+            peerTunnel = peerAcceptsTunnel(),
             peerNamespace = s?.peerNamespace,
             detail = detail
         )
@@ -404,7 +418,7 @@ internal object UsbLink {
         detail = "USB connected, waiting for peer…"
         Log.i(TAG, "USB session opened (${s.javaClass.simpleName})")
         thread(name = "posrouter-usb-read", isDaemon = true) { readLoop(s) }
-        if (!s.write(UsbFrameCodec.hello(roleName(role), localNamespace))) closeSession("hello write failed")
+        if (!s.write(UsbFrameCodec.hello(roleName(role), localNamespace, UsbTunnel.acceptsTunnels))) closeSession("hello write failed")
     }
 
     private fun readLoop(s: Session) {
@@ -430,12 +444,14 @@ internal object UsbLink {
             "hello" -> {
                 val first = !s.peerHello
                 s.peerNamespace = f.optString("ns").ifBlank { null }
+                s.peerTunnel = f.optBoolean("tunnel", false)
                 s.peerHello = true
                 detail = "Connected" + (s.peerNamespace?.let { " · ${it.substringAfterLast('.')}" } ?: "")
                 Log.i(TAG, "USB peer hello role=${f.optString("role")} ns=${s.peerNamespace}")
                 if (first) onLinkChanged?.invoke()
             }
             "ping" -> Unit
+            "topen", "topened", "tfail", "tdata", "tclose" -> if (s.peerHello) UsbTunnel.onFrame(f.optString("t"), f)
             "msg" -> {
                 if (!s.peerHello) return
                 val subject = f.optString("s")
@@ -455,6 +471,7 @@ internal object UsbLink {
         }
         val wasUp = s.peerHello
         s.close()
+        UsbTunnel.onLinkDown()
         detail = if (role == null) "Disabled" else "Disconnected ($reason)"
         Log.i(TAG, "USB session closed: $reason")
         if (wasUp) onLinkChanged?.invoke()
@@ -484,6 +501,7 @@ internal object UsbLink {
         @Volatile var closed = false
         @Volatile var peerHello = false
         @Volatile var peerNamespace: String? = null
+        @Volatile var peerTunnel = false
         @Volatile var lastRx = SystemClock.elapsedRealtime()
         @Volatile var lastPing = 0L
         private val writeLock = Any()

@@ -13,6 +13,8 @@ data class UsbLinkStatus(
     val peerTerminalId: String?,
     /** True when connected and the peer serves this device's own acquirer/MID/TID lane. */
     val servesThisLane: Boolean,
+    /** Peer terminal offers to relay this POS's server traffic over its own internet. */
+    val tunnelAvailable: Boolean,
     /** Human-readable status line for settings screens. */
     val detail: String
 )

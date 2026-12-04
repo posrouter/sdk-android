@@ -10,6 +10,7 @@ import java.io.ByteArrayOutputStream
  *   {"t":"hello","role":"host|accessory","ns":"lensing.SUPY.MID._.TID","v":1}
  *   {"t":"ping"}
  *   {"t":"msg","s":subject,"r":replyTo?,"d":payload}   (payload = the exact NATS payload string)
+ *   topen/topened/tfail/tdata/tclose                    (TCP relay, see UsbTunnel)
  *
  * A single 0x00 pad byte may follow a frame: USB bulk reads only return on a short packet, so a write
  * whose total length is an exact multiple of the max packet size (512) gets one pad byte instead of
@@ -36,8 +37,8 @@ internal object UsbFrameCodec {
     fun msg(subject: String, replyTo: String?, payload: String): ByteArray =
         encode(JSONObject().put("t", "msg").put("s", subject).apply { if (!replyTo.isNullOrBlank()) put("r", replyTo) }.put("d", payload))
 
-    fun hello(role: String, namespace: String?): ByteArray =
-        encode(JSONObject().put("t", "hello").put("role", role).put("ns", namespace ?: "").put("v", 1))
+    fun hello(role: String, namespace: String?, tunnel: Boolean = false): ByteArray =
+        encode(JSONObject().put("t", "hello").put("role", role).put("ns", namespace ?: "").put("tunnel", tunnel).put("v", 1))
 
     fun ping(): ByteArray = encode(JSONObject().put("t", "ping"))
 

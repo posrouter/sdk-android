@@ -282,6 +282,8 @@ internal object LensingProtocolEngine {
     private fun startUsbLink(config: POSRouterConfig) {
         val ctx = LensingContextHolder.applicationContext ?: return
         UsbLink.configureComponents(ctx, config.usbLink, config.terminalMode)
+        com.posrouter.core.usb.UsbTunnel.allowedHosts =
+            if (config.terminalMode) config.usbTunnelHosts.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet() else emptySet()
         if (!config.usbLink) {
             UsbLink.stop()
             return

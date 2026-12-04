@@ -47,5 +47,11 @@ data class POSRouterConfig(
      * USB instead of NATS; results/claims/voids go over both (receivers already dedupe). NATS keeps
      * running alongside. Default off.
      */
-    val usbLink: Boolean = false
+    val usbLink: Boolean = false,
+    /**
+     * Terminal side only: hosts (port 443) the POS may reach through this terminal's internet over the USB
+     * link — "borrow the terminal's network" when the POS itself is offline. TLS stays end-to-end (bytes are
+     * relayed, not inspected). Empty = refuse all tunnels (default).
+     */
+    val usbTunnelHosts: List<String> = emptyList()
 )
