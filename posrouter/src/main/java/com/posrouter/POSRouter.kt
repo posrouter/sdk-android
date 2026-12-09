@@ -57,6 +57,17 @@ object POSRouter {
     @Volatile
     var hostAcquirerHoldsOrder: ((orderId: String) -> Boolean)? = null
 
+    /**
+     * Set by the terminal app. Asked on an initiator void for an order whose acquirer is running, BEFORE the SDK sends
+     * the `ezypos://void` stop deeplink: return true when the host itself owns stopping this order's acquirer (e.g. a
+     * Skyzer purchase — Skyzer has no external cancel, and the ezypos stop deeplink would launch EzyPay over Skyzer's
+     * live transaction screen and bury it). The SDK then sends no stop deeplink and still only relays the acquirer's
+     * real outcome.
+     */
+    @JvmStatic
+    @Volatile
+    var hostStopsAcquirer: ((orderId: String) -> Boolean)? = null
+
     /** True if the initiator voided any attempt of [orderId] on this terminal (recent). */
     @JvmStatic
     fun isOrderVoided(orderId: String): Boolean {

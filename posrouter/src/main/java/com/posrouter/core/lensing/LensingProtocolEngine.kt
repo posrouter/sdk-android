@@ -652,13 +652,22 @@ internal object LensingProtocolEngine {
         val cfg = LensingContextHolder.config
         if (ctx != null && cfg != null) {
             val routing = AcquirerRegistry.resolve(cfg, session?.attemptCode)
+            // 宿主自己负责停这笔的收单端（如 Skyzer：没有外部取消命令，发 ezypos://void 只会把 EzyPay 拉到前台盖住
+            // Skyzer 在途交易）→ 不发停止 deeplink，照样只等真实最终态。
+            val hostStops = acquirerLaunched &&
+                (runCatching { com.posrouter.POSRouter.hostStopsAcquirer?.invoke(voidReq.orderId) }.getOrNull() == true)
             mainScope.launch {
                 // 不论启动与否都先发停止 deeplink（乐观、便宜；若 acquirer 其实刚起也能收到停止），差别只在要不要等。
-                val r = LocalAcquirerLauncher.launchVoid(ctx, cfg, routing, voidReq.orderId, voidReq.attemptId, voidReq.reason)
+                val r = if (hostStops) null
+                    else LocalAcquirerLauncher.launchVoid(ctx, cfg, routing, voidReq.orderId, voidReq.attemptId, voidReq.reason)
                 if (acquirerLaunched) {
                     // 确有 acquirer 在跑：只认它回的真实最终态。窗口到了仍静默（或停止 deeplink 都没发出去），不合成
                     // CANCELLED——那会抢占去重账本、把随后真到的 APPROVED 挡掉；交给宿主去问收单端/网关，原样回传。
-                    Log.i(TAG, "Void: acquirer stop (${r.method}, sent=${r.success}) for order ${voidReq.orderId}; awaiting real outcome")
+                    if (r == null) {
+                        Log.i(TAG, "Void: host stops the acquirer itself for order ${voidReq.orderId}; no ezypos stop sent; awaiting real outcome")
+                    } else {
+                        Log.i(TAG, "Void: acquirer stop (${r.method}, sent=${r.success}) for order ${voidReq.orderId}; awaiting real outcome")
+                    }
                     delay(VOID_ACK_FALLBACK_MS)
                     if (!PaymentResultLedger.isDelivered(voidReq.terminalId, voidReq.orderId, voidReq.attemptId)) {
                         // The void itself is a fact (posrouter received it) — tell the terminal app so it can leave the
