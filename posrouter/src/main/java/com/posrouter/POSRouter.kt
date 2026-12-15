@@ -524,15 +524,15 @@ object POSRouter {
      * Answers a refund the host ran itself ([hostRunsRefund]). [result] must carry the orderId and attemptId the refund
      * arrived with. Sent to the initiator only — unlike [publishPaymentResult] it does not come back through this
      * terminal's own listener, because the host has already handled the outcome.
+     *
+     * Not de-duplicated: each call answers one acquirer transaction the host ran. Initiators reuse a constant attemptId
+     * ("<orderId>#refund"), so the first-outcome ledger would swallow a second partial refund that really paid out.
      */
-    fun publishRefundResult(result: PaymentResult): Boolean {
+    fun publishRefundResult(result: PaymentResult) {
         val config = LensingContextHolder.config
         val named = if (result.terminalId.isBlank() && config != null) result.copy(terminalId = config.terminalId) else result
-        return PaymentResultDispatcher.deliver(
-            named.copy(metadata = named.metadata + (RemotePaymentRequest.META_OPERATION to RemotePaymentRequest.OPERATION_REFUND)),
-            PaymentResultSource.MANUAL_PUBLISH,
-            publishNats = true,
-            dispatchTerminal = false
+        LensingProtocolEngine.publishPaymentResult(
+            named.copy(metadata = named.metadata + (RemotePaymentRequest.META_OPERATION to RemotePaymentRequest.OPERATION_REFUND))
         )
     }
 
