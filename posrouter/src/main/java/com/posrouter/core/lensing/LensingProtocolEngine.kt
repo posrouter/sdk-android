@@ -755,12 +755,33 @@ internal object LensingProtocolEngine {
         val config = LensingContextHolder.config ?: return
 
         // The acquirer that took the sale must be the one that refunds it. Only the host knows (it recorded the sale).
-        if (runCatching { com.posrouter.POSRouter.hostRunsRefund?.invoke(wire.orderId, wire.method) }.getOrNull() == true) {
-            Log.i(TAG, "Refund handed to the host for order ${wire.orderId} attempt ${wire.attemptId} method=${wire.method}")
-            mainScope.launch {
-                TerminalEventDispatcher.dispatchRemotePaymentReceived(hostRefundRequest(wire))
+        val decision = runCatching { com.posrouter.POSRouter.hostDecidesRefund?.invoke(wire.orderId, wire.attemptId, wire.method) }
+            .onFailure { Log.w(TAG, "Host could not decide refund ${wire.orderId}", it) }
+            .getOrNull() ?: com.posrouter.HostRefundDecision.SdkRuns
+        when (decision) {
+            com.posrouter.HostRefundDecision.HostRuns -> {
+                Log.i(TAG, "Refund handed to the host for order ${wire.orderId} attempt ${wire.attemptId} method=${wire.method}")
+                mainScope.launch {
+                    TerminalEventDispatcher.dispatchRemotePaymentReceived(hostRefundRequest(wire))
+                }
+                return
             }
-            return
+            com.posrouter.HostRefundDecision.Ignore -> {
+                Log.w(TAG, "Refund for order ${wire.orderId} attempt ${wire.attemptId} is already running — ignored")
+                return
+            }
+            is com.posrouter.HostRefundDecision.Refuse -> {
+                Log.w(TAG, "Refund refused by the host for order ${wire.orderId} attempt ${wire.attemptId}: ${decision.message}")
+                com.posrouter.POSRouter.publishRefundResult(
+                    PaymentResult(
+                        terminalId = wire.terminalId, status = com.posrouter.PaymentStatus.ERROR, transactionId = null,
+                        amount = 0L, currency = wire.currency, message = decision.message,
+                        orderId = wire.orderId, attemptId = wire.attemptId, subMerchantId = wire.subMerchantId
+                    )
+                )
+                return
+            }
+            com.posrouter.HostRefundDecision.SdkRuns -> Unit
         }
 
         val routing = AcquirerRegistry.resolve(config, wire.attemptCode)

@@ -70,15 +70,17 @@ object POSRouter {
 
     /**
      * Set by the terminal app (process-wide, before [initialize]). Asked for every refund that arrives over NATS, BEFORE the
-     * SDK opens the configured acquirer: return true when the original sale was taken by an acquirer only the host can
-     * refund on (Skyzer — Inter-App, no refund deeplink). The SDK then launches nothing and hands the refund over through
-     * [POSRouterTerminalListener.onRemotePaymentReceived] with [RemotePaymentRequest.hostRunsRefund]; the host answers with
-     * [publishRefundResult]. Without this every remote refund went to the configured acquirer, so a Skyzer sale was
-     * always refused by ezypos. [method] is what the initiator says the sale was taken with; null from older ones.
+     * SDK opens an acquirer or brings the terminal to the front. Two things only the host knows:
+     *  - which acquirer took the sale. Skyzer has no refund deeplink, so the host must run it ([HostRefundDecision.HostRuns]:
+     *    handed over through [POSRouterTerminalListener.onRemotePaymentReceived] with [RemotePaymentRequest.hostRunsRefund],
+     *    answered with [publishRefundResult]);
+     *  - whether a customer is paying right now. Waking the terminal closes an acquirer screen running in its task, so a
+     *    refund must be refused ([HostRefundDecision.Refuse]) without touching the screen.
+     * [method] is what the initiator says the sale was taken with; null from older ones. Called off the main thread.
      */
     @JvmStatic
     @Volatile
-    var hostRunsRefund: ((orderId: String, method: String?) -> Boolean)? = null
+    var hostDecidesRefund: ((orderId: String, attemptId: String, method: String?) -> HostRefundDecision)? = null
 
     /** True if the initiator voided any attempt of [orderId] on this terminal (recent). */
     @JvmStatic
@@ -521,7 +523,7 @@ object POSRouter {
     }
 
     /**
-     * Answers a refund the host ran itself ([hostRunsRefund]). [result] must carry the orderId and attemptId the refund
+     * Answers a refund the host ran itself ([hostDecidesRefund]). [result] must carry the orderId and attemptId the refund
      * arrived with. Sent to the initiator only — unlike [publishPaymentResult] it does not come back through this
      * terminal's own listener, because the host has already handled the outcome.
      *

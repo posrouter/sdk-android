@@ -36,7 +36,7 @@ data class RemotePaymentRequest(
         get() = metadata[META_ATTEMPT_ID]?.trim()?.takeIf { it.isNotEmpty() }
 
     /**
-     * True when the SDK did NOT launch an acquirer for this refund: the host claimed it ([POSRouter.hostRunsRefund]) and
+     * True when the SDK did NOT launch an acquirer for this refund: the host claimed it ([POSRouter.hostDecidesRefund]) and
      * must run it and answer with [POSRouter.publishRefundResult]. False on a refund = the SDK is running it.
      */
     val hostRunsRefund: Boolean
