@@ -43,6 +43,10 @@ internal object LensingProtocolEngine {
     private var startGeneration = 0
 
     private val fallbackQueue = ConcurrentLinkedQueue<QueuedMessage>()
+    private val resultOutbox = ResultOutbox()
+    /** How long to wait for the server to confirm a published result before treating it as not sent. */
+    private const val RESULT_CONFIRM_MS = 3_000L
+    private const val RESULT_RETRY_MS = 3_000L
     private var reconnectAttempt = 0
     private const val MAX_BACKOFF_MS = 30_000L
     private const val MIN_BACKGROUND_FOR_RECONNECT_MS = 30_000L
@@ -218,6 +222,7 @@ internal object LensingProtocolEngine {
                             setState(LensingState.CONNECTED)
                             reconnectAttempt = 0
                             flushFallbackQueue()
+                            flushResultOutbox()
                         }
                         io.nats.client.ConnectionListener.Events.CONNECTED ->
                             setState(LensingState.CONNECTED)
@@ -237,6 +242,7 @@ internal object LensingProtocolEngine {
             reconnectAttempt = 0
             setupTerminalSubscriptions(subjectScope)
             flushFallbackQueue()
+            flushResultOutbox()
         } catch (e: Exception) {
             if (generation != startGeneration) return
             Log.w(TAG, "NATS connect failed, scheduling retry", e)
@@ -334,8 +340,44 @@ internal object LensingProtocolEngine {
 
     fun publishPaymentResult(result: PaymentResult) {
         val subjectScope = resolveResultScope(result) ?: return
-        publishToSubject(LensingSubjects.resultSubject(subjectScope), result.toJsonString())
-        Log.i(TAG, "Payment result published for order ${result.orderId} attempt=${result.attemptId} status=${result.status}")
+        resultOutbox.add(LensingSubjects.resultSubject(subjectScope), result.toJsonString())
+        Log.i(TAG, "Payment result queued for order ${result.orderId} attempt=${result.attemptId} status=${result.status} state=$state")
+        flushResultOutbox()
+    }
+
+    /** Sends queued results off the caller's thread; whatever could not be confirmed is retried. */
+    private fun flushResultOutbox() {
+        scope.launch {
+            val sent = resultOutbox.flush(::sendResultConfirmed)
+            if (sent > 0) Log.i(TAG, "Payment results sent: $sent")
+            val left = resultOutbox.size()
+            if (left == 0) return@launch
+            Log.w(TAG, "Payment results still waiting: $left (state=$state)")
+            // Not connected → the (re)connect handlers flush. Connected but unconfirmed → try again shortly.
+            if (natsConnection?.status == Connection.Status.CONNECTED &&
+                resultRetryScheduled.compareAndSet(false, true)
+            ) {
+                delay(RESULT_RETRY_MS)
+                resultRetryScheduled.set(false)
+                flushResultOutbox()
+            }
+        }
+    }
+
+    private val resultRetryScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun sendResultConfirmed(subject: String, payload: String): Boolean {
+        val connection = natsConnection ?: return false
+        return try {
+            if (connection.status != Connection.Status.CONNECTED) return false
+            connection.publish(subject, payload.toByteArray(Charsets.UTF_8))
+            // publish() only buffers; the round trip is what shows the socket was alive.
+            connection.flush(java.time.Duration.ofMillis(RESULT_CONFIRM_MS))
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Result not confirmed on $subject — kept for resend", e)
+            false
+        }
     }
 
     private fun resolveResultScope(result: PaymentResult): LensingSubjectScope? {
