@@ -318,6 +318,7 @@ internal object AcquirerCallbackParser {
 
         val attemptId = uri.getQueryParameter("attemptid")
             ?: uri.getQueryParameter("attemptId")
+            ?: RefundAttemptRegistry.lookupOpenByOrder(config.terminalId, orderId)?.attemptId
             ?: RefundAttemptIdResolver.defaultAttemptId(orderId)
 
         val pending = RefundAttemptRegistry.lookup(config.terminalId, orderId, attemptId)
