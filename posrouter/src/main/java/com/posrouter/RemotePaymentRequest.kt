@@ -35,7 +35,25 @@ data class RemotePaymentRequest(
     val attemptId: String?
         get() = metadata[META_ATTEMPT_ID]?.trim()?.takeIf { it.isNotEmpty() }
 
+    /**
+     * True when the SDK did NOT launch an acquirer for this refund: the host claimed it ([POSRouter.hostRunsRefund]) and
+     * must run it and answer with [POSRouter.publishRefundResult]. False on a refund = the SDK is running it.
+     */
+    val hostRunsRefund: Boolean
+        get() = isRefund && metadata[META_HOST_RUNS] == "true"
+
+    /** Wall-clock ms this terminal received the request; a host-run refund that sat in a queue must not run late. */
+    val receivedAtMs: Long?
+        get() = metadata[META_RECEIVED_AT]?.toLongOrNull()
+
+    /** Method of the original sale as the initiator knows it (e.g. `skyzer`); null from initiators that do not send it. */
+    val refundMethod: String?
+        get() = metadata[META_REFUND_METHOD]?.trim()?.takeIf { it.isNotEmpty() }
+
     companion object {
+        const val META_HOST_RUNS = "host_runs_refund"
+        const val META_REFUND_METHOD = "refund_method"
+        const val META_RECEIVED_AT = "received_at"
         const val RETURN_TO_PICKER = "picker"
         const val RETURN_TO_STANDBY = "standby"
         const val META_OPERATION = "operation"

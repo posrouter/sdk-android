@@ -68,6 +68,18 @@ object POSRouter {
     @Volatile
     var hostStopsAcquirer: ((orderId: String) -> Boolean)? = null
 
+    /**
+     * Set by the terminal app (process-wide, before [initialize]). Asked for every refund that arrives over NATS, BEFORE the
+     * SDK opens the configured acquirer: return true when the original sale was taken by an acquirer only the host can
+     * refund on (Skyzer — Inter-App, no refund deeplink). The SDK then launches nothing and hands the refund over through
+     * [POSRouterTerminalListener.onRemotePaymentReceived] with [RemotePaymentRequest.hostRunsRefund]; the host answers with
+     * [publishRefundResult]. Without this every remote refund went to the configured acquirer, so a Skyzer sale was
+     * always refused by ezypos. [method] is what the initiator says the sale was taken with; null from older ones.
+     */
+    @JvmStatic
+    @Volatile
+    var hostRunsRefund: ((orderId: String, method: String?) -> Boolean)? = null
+
     /** True if the initiator voided any attempt of [orderId] on this terminal (recent). */
     @JvmStatic
     fun isOrderVoided(orderId: String): Boolean {
@@ -505,6 +517,22 @@ object POSRouter {
             PaymentResultSource.MANUAL_PUBLISH,
             publishNats = true,
             dispatchTerminal = true
+        )
+    }
+
+    /**
+     * Answers a refund the host ran itself ([hostRunsRefund]). [result] must carry the orderId and attemptId the refund
+     * arrived with. Sent to the initiator only — unlike [publishPaymentResult] it does not come back through this
+     * terminal's own listener, because the host has already handled the outcome.
+     */
+    fun publishRefundResult(result: PaymentResult): Boolean {
+        val config = LensingContextHolder.config
+        val named = if (result.terminalId.isBlank() && config != null) result.copy(terminalId = config.terminalId) else result
+        return PaymentResultDispatcher.deliver(
+            named.copy(metadata = named.metadata + (RemotePaymentRequest.META_OPERATION to RemotePaymentRequest.OPERATION_REFUND)),
+            PaymentResultSource.MANUAL_PUBLISH,
+            publishNats = true,
+            dispatchTerminal = false
         )
     }
 

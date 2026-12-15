@@ -730,6 +730,21 @@ internal object LensingProtocolEngine {
         }
     }
 
+    internal fun hostRefundRequest(wire: WireRefundRequest) = com.posrouter.RemotePaymentRequest(
+        orderId = wire.orderId,
+        amountCents = wire.amount,
+        currency = wire.currency,
+        remark = "Refund",
+        method = null, // stays null: a terminal must never read a refund as a purchase
+        metadata = buildMap {
+            put(com.posrouter.RemotePaymentRequest.META_OPERATION, com.posrouter.RemotePaymentRequest.OPERATION_REFUND)
+            put(com.posrouter.RemotePaymentRequest.META_ATTEMPT_ID, wire.attemptId)
+            put(com.posrouter.RemotePaymentRequest.META_HOST_RUNS, "true")
+            put(com.posrouter.RemotePaymentRequest.META_RECEIVED_AT, System.currentTimeMillis().toString())
+            wire.method?.takeIf { it.isNotBlank() }?.let { put(com.posrouter.RemotePaymentRequest.META_REFUND_METHOD, it) }
+        }
+    )
+
     private fun handleIncomingRefund(json: String) {
         val wire = WireRefundRequest.fromJson(json) ?: run {
             Log.w(TAG, "Ignoring unparseable refund payload")
@@ -738,6 +753,16 @@ internal object LensingProtocolEngine {
 
         val context = LensingContextHolder.applicationContext ?: return
         val config = LensingContextHolder.config ?: return
+
+        // The acquirer that took the sale must be the one that refunds it. Only the host knows (it recorded the sale).
+        if (runCatching { com.posrouter.POSRouter.hostRunsRefund?.invoke(wire.orderId, wire.method) }.getOrNull() == true) {
+            Log.i(TAG, "Refund handed to the host for order ${wire.orderId} attempt ${wire.attemptId} method=${wire.method}")
+            mainScope.launch {
+                TerminalEventDispatcher.dispatchRemotePaymentReceived(hostRefundRequest(wire))
+            }
+            return
+        }
+
         val routing = AcquirerRegistry.resolve(config, wire.attemptCode)
 
         if (!LocalReachabilityCache.shouldTryLocal(routing.code)) {
