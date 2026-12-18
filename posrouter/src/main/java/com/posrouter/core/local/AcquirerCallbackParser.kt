@@ -416,6 +416,9 @@ internal object AcquirerCallbackParser {
         // EMV kernel result forwarded by the acquirer on failure/cancel (no order JSON to carry it),
         // so a recognition failure still leaves its reason in metadata → CRM.
         "emvResultCode", "emvResultDesc",
+        // Stable code for why a pay did not go through (NOT_SIGNED_IN, APP_LAUNCH_FAILED, NETWORK_ERROR…). The initiator
+        // decides on this, never on the wording of `message`.
+        "failureReason",
         // Earlier-attempt result relayed by the kiosk (see the ezypos order-JSON shape above).
         "previousAttempt", "siblingOrderId",
         // The Skyzer customer receipt (see KioskDeeplinks.FORWARDED_RESULT_METADATA_KEYS): lets the
