@@ -21,7 +21,15 @@ data class PaymentResult(
     val attemptCode: String? = null,
     val subMerchantId: String? = null,
     val localRouteMethod: LocalRouteMethod? = null,
-    val metadata: Map<String, String> = emptyMap()
+    val metadata: Map<String, String> = emptyMap(),
+    /**
+     * Set only when the acquirer recognised a TickTap prepaid card and handed it back uncharged
+     * (`acquirerStatus=TICKTAP_CARD`, [status] = [PaymentStatus.ERROR] — nothing was charged). Only ever
+     * returned to callers that sent [TicktapCardTap.META_ACCEPT]. Deliberately NOT part of [metadata] and
+     * NOT written by [toJsonString]: the signed link must never travel over NATS, sit in the result outbox,
+     * be stored for status queries or reach the CRM.
+     */
+    val ticktapCard: TicktapCardTap? = null
 ) {
     fun toJsonString(): String {
         val fields = mutableListOf(

@@ -5,6 +5,7 @@ import com.posrouter.POSRouterConfig
 import com.posrouter.PaymentCancelReason
 import com.posrouter.PaymentResult
 import com.posrouter.PaymentStatus
+import com.posrouter.TicktapCardTap
 import com.posrouter.WirePaymentRequest
 import com.posrouter.core.lensing.RefundAttemptIdResolver
 import com.posrouter.core.lensing.RefundAttemptRegistry
@@ -53,6 +54,16 @@ internal object AcquirerCallbackParser {
         // figure that reflects what the customer ACTUALLY paid; everything else below is a request.
         val authoritativeTotal = orderAmounts?.totalCents?.takeIf { it > 0 }
         val status = resolvePayStatus(statusRaw, cancelReasonRaw, message)
+        // NZPOS-TTCARD-001: the acquirer recognised a TickTap prepaid card and charged nothing. status stays
+        // ERROR (mapStatus of an unknown word — old callers that never asked for this see a plain non-approval);
+        // the signed link goes on PaymentResult.ticktapCard only, never into metadata (published / stored / CRM).
+        val ticktapStatus = TicktapCardTap.isTicktapStatus(statusRaw)
+        val ticktapCard = if (ticktapStatus) {
+            TicktapCardTap.fromCallback(
+                uri.getQueryParameter(TicktapCardTap.PARAM_NFC_URL),
+                uri.getQueryParameter(TicktapCardTap.PARAM_UID)
+            )
+        } else null
         val metadata = buildMap {
             // The acquirer's own status word, always carried, so a status our enum has no name for (NOT_FOUND,
             // REFUND, CLOSED…) still reaches the initiator verbatim instead of only as ERROR.
@@ -91,6 +102,10 @@ internal object AcquirerCallbackParser {
             // silence: flag the row so the back office reconciles it against the gateway's authoritative
             // record instead of trusting this provisional figure.
             if (status == PaymentStatus.APPROVED && authoritativeTotal == null) put("amountUnverified", "true")
+            if (ticktapStatus) {
+                ticktapCard?.uidLast4?.let { put(TicktapCardTap.META_UID_LAST4, it) }
+                if (ticktapCard == null && !containsKey("failureReason")) put("failureReason", TicktapCardTap.FAILURE_LINK_INVALID)
+            }
         }
 
         return PaymentResult(
@@ -113,7 +128,8 @@ internal object AcquirerCallbackParser {
             amount = authoritativeTotal ?: ((session?.amount ?: 0L) + surchargeFromCallback(orderAmounts, metadata)),
             currency = session?.currency ?: config.currency,
             message = message,
-            metadata = metadata
+            metadata = metadata,
+            ticktapCard = ticktapCard
         )
     }
 

@@ -3,6 +3,7 @@ package com.posrouter.core.local
 import android.net.Uri
 import com.posrouter.LocalParamSeparator
 import com.posrouter.POSRouterConfig
+import com.posrouter.TicktapCardTap
 import com.posrouter.WirePaymentRequest
 import com.posrouter.WireRefundRequest
 import com.posrouter.core.registry.AcquirerRegistry
@@ -62,6 +63,11 @@ internal object LocalDeepLinkUriBuilder {
         )
         request.remark?.let { pairs.add(LensLocalEncoder.pair("remark", it, separator)) }
         request.method?.let { pairs.add(LensLocalEncoder.pair("method", it, separator)) }
+        // NZPOS-TTCARD-001: only when the caller declared it understands a TickTap card result. Absent = the
+        // acquirer behaves exactly as before.
+        if (TicktapCardTap.isAccepted(request.metadata)) {
+            pairs.add(LensLocalEncoder.pair(TicktapCardTap.META_ACCEPT, "1", separator))
+        }
         config?.callbackUrl?.let { pairs.add(LensLocalEncoder.pair("callback_url", it, separator)) }
         return "$scheme://pay?${LensLocalEncoder.joinPairs(pairs, separator)}"
     }

@@ -138,6 +138,10 @@ internal object LocalRouteExecutor {
         )
         request.remark?.let { parts.add(LensLocalEncoder.pair("remark", it, separator)) }
         request.method?.let { parts.add(LensLocalEncoder.pair("method", it, separator)) }
+        // Same opt-in as the deep link (LocalDeepLinkUriBuilder.buildPayUriString), NZPOS-TTCARD-001.
+        if (com.posrouter.TicktapCardTap.isAccepted(request.metadata)) {
+            parts.add(LensLocalEncoder.pair(com.posrouter.TicktapCardTap.META_ACCEPT, "1", separator))
+        }
         config.callbackUrl?.let { parts.add(LensLocalEncoder.pair("callback_url", it, separator)) }
         return LensLocalEncoder.joinPairs(parts, separator)
     }

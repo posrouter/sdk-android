@@ -9,6 +9,7 @@ import android.net.Uri
 import android.util.Log
 import com.posrouter.POSRouterConfig
 import com.posrouter.PaymentRequest
+import com.posrouter.TicktapCardTap
 import com.posrouter.WirePaymentRequest
 import com.posrouter.WireRefundRequest
 
@@ -108,6 +109,8 @@ internal object LocalKioskSelectionLauncher {
                 }
                 wire.remark?.takeIf { it.isNotBlank() }?.let { appendQueryParameter("remark", it) }
                 wire.attemptId.takeIf { it.isNotBlank() }?.let { appendQueryParameter("attemptid", it) }
+                // The caller can take a TickTap card result (NZPOS-TTCARD-001); the kiosk passes it on to the acquirer.
+                if (TicktapCardTap.isAccepted(wire.metadata)) appendQueryParameter(TicktapCardTap.META_ACCEPT, "1")
             }
             .build()
 
