@@ -1,6 +1,7 @@
 package com.posrouter.core.local
 
 import android.net.Uri
+import android.os.Bundle
 import com.posrouter.POSRouterConfig
 import com.posrouter.PaymentCancelReason
 import com.posrouter.PaymentResult
@@ -22,7 +23,8 @@ internal object AcquirerCallbackParser {
     fun parsePayCallback(
         uri: Uri,
         config: POSRouterConfig,
-        session: WirePaymentRequest?
+        session: WirePaymentRequest?,
+        extras: Bundle? = null
     ): PaymentResult? {
         if (!isPayResultCallback(uri)) return null
 
@@ -59,7 +61,10 @@ internal object AcquirerCallbackParser {
         // the signed link goes on PaymentResult.ticktapCard only, never into metadata (published / stored / CRM).
         val ticktapStatus = TicktapCardTap.isTicktapStatus(statusRaw)
         val ticktapCard = if (ticktapStatus) {
+            // 1.7.1+: the link comes in Intent extras (a URI is logged by system_server); legacy senders: query param.
             TicktapCardTap.fromCallback(
+                extras?.getString(TicktapCardTap.EXTRA_NFC_URL),
+                extras?.getString(TicktapCardTap.EXTRA_UID),
                 uri.getQueryParameter(TicktapCardTap.PARAM_NFC_URL),
                 uri.getQueryParameter(TicktapCardTap.PARAM_UID)
             )

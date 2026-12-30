@@ -19,7 +19,7 @@ dependencyResolutionManagement {
 In your app module `build.gradle.kts`:
 
 ```kotlin
-implementation("com.github.posrouter:sdk-android:1.7.0")
+implementation("com.github.posrouter:sdk-android:1.7.1")
 ```
 
 No account or token required — the repo is public and JitPack builds it on first request.

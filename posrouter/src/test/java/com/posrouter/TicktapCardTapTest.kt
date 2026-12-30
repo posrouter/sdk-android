@@ -16,6 +16,38 @@ class TicktapCardTapTest {
         "https://pay.aiic.nz/ztag?uid=04A1B2C3D4E5F6&picc_data=ABCDEF0123456789ABCDEF0123456789&enc=00112233445566778899AABBCCDDEEFF&cmac=0011223344556677"
 
     @Test
+    fun extrasWinOverLegacyQueryParams() {
+        val other = goodUrl.replace("cmac=0011223344556677", "cmac=FFEEDDCCBBAA9988")
+        val tap = TicktapCardTap.fromCallback(goodUrl, "04A1B2C3D4E5F6", other, "XXXX1111")
+        assertNotNull(tap)
+        assertEquals(goodUrl, tap!!.nfcUrl)
+        assertEquals("E5F6", tap.uidLast4)
+    }
+
+    @Test
+    fun legacySenderStillAcceptedFromQuery() {
+        val tap = TicktapCardTap.fromCallback(null, null, goodUrl, "04A1B2C3D4E5F6")
+        assertEquals(goodUrl, tap?.nfcUrl)
+        assertNull(TicktapCardTap.fromCallback(null, null, null, null))
+        assertNull(TicktapCardTap.fromCallback("https://evil.example/ztag?x=1", null, null, null))
+    }
+
+    @Test
+    fun extraKeysAreTheDocumentedOnes() {
+        assertEquals("nfcUrl", TicktapCardTap.EXTRA_NFC_URL)
+        assertEquals("uid", TicktapCardTap.EXTRA_UID)
+    }
+
+    @Test
+    fun linkCarriesTapDetectsLeaks() {
+        assertTrue(TicktapCardTap.linkCarriesTap("ezypos://pay_result?status=TICKTAP_CARD&nfcUrl=x"))
+        assertTrue(TicktapCardTap.linkCarriesTap("ezypos://pay_result?status=TICKTAP_CARD&uid=E5F6"))
+        assertTrue(TicktapCardTap.linkCarriesTap("ezypos://pay_result?relay=" + java.net.URLEncoder.encode(goodUrl, "UTF-8")))
+        assertFalse(TicktapCardTap.linkCarriesTap("ezypos://pay_result?relay=kiosk&type=PAY&status=TICKTAP_CARD&orderid=1"))
+        assertFalse(TicktapCardTap.linkCarriesTap(null))
+    }
+
+    @Test
     fun acceptsOnlyTruthyFlag() {
         assertTrue(TicktapCardTap.isAccepted(mapOf("acceptTicktapCard" to "1")))
         assertTrue(TicktapCardTap.isAccepted(mapOf("acceptTicktapCard" to "TRUE")))

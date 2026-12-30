@@ -56,7 +56,7 @@ Add the dependency (pin the exact version we give you):
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-    implementation("com.github.posrouter:sdk-android:1.7.0")
+    implementation("com.github.posrouter:sdk-android:1.7.1")
 }
 ```
 

@@ -410,7 +410,20 @@ object POSRouter {
      * (e.g. gomenu://pay_result?type=CONNECT&status=SUCCESS or …&type=PAY&…).
      * Delivers to a pending [pay]/[connect] callback on this device and publishes to NATS for remote initiators.
      */
-    fun deliverAcquirerCallback(uri: Uri): PaymentResult? {
+    fun deliverAcquirerCallback(uri: Uri): PaymentResult? = deliverAcquirerCallback(uri, null)
+
+    /**
+     * Same as [deliverAcquirerCallback] for the whole callback [intent]: since 1.7.1 a TickTap card link
+     * ([TicktapCardTap.EXTRA_NFC_URL]) travels in the intent's extras, never in its data URI. Pass the intent
+     * you received (onCreate / onNewIntent) so the tap is not lost.
+     */
+    fun deliverAcquirerCallback(intent: Intent): PaymentResult? {
+        val uri = intent.data ?: return null
+        return deliverAcquirerCallback(uri, intent.extras)
+    }
+
+    /** [deliverAcquirerCallback] with the callback intent's [extras] (see the [Intent] overload). */
+    fun deliverAcquirerCallback(uri: Uri, extras: android.os.Bundle?): PaymentResult? {
         val config = LensingContextHolder.config ?: return null
 
         val type = uri.getQueryParameter("type")?.uppercase(Locale.US).orEmpty()
@@ -434,7 +447,7 @@ object POSRouter {
             ?: uri.getQueryParameter("attemptid")
             ?: uri.getQueryParameter("attemptId")
         // 先解析，才能区分 void 后的「仍授权成功」(钱真动了，必须上报) 与「取消/拒绝」(void 已处理，可忽略)。
-        var result = AcquirerCallbackParser.parsePayCallback(uri, config, session) ?: return null
+        var result = AcquirerCallbackParser.parsePayCallback(uri, config, session, extras) ?: return null
         if (attemptId != null &&
             VoidedAttemptRegistry.isVoided(config.terminalId, orderId, attemptId)
         ) {
@@ -475,14 +488,23 @@ object POSRouter {
      * Parses an acquirer reverse callback without publishing or dispatching terminal events.
      * Scheme-agnostic: any registered terminal app may use its own scheme with host [pay_result].
      */
-    fun parseAcquirerCallback(uri: Uri): PaymentResult? {
+    fun parseAcquirerCallback(uri: Uri): PaymentResult? = parseAcquirerCallback(uri, null)
+
+    /** [parseAcquirerCallback] for the whole callback [intent] (TickTap card link in its extras, 1.7.1+). */
+    fun parseAcquirerCallback(intent: Intent): PaymentResult? {
+        val uri = intent.data ?: return null
+        return parseAcquirerCallback(uri, intent.extras)
+    }
+
+    /** [parseAcquirerCallback] with the callback intent's [extras]. */
+    fun parseAcquirerCallback(uri: Uri, extras: android.os.Bundle?): PaymentResult? {
         val config = LensingContextHolder.config ?: return null
         AcquirerCallbackParser.parseRefundCallback(uri, config)?.let { return it }
         val orderId = uri.getQueryParameter("orderid")
             ?: uri.getQueryParameter("orderId")
             ?: return null
         val session = PaymentAttemptRegistry.lookupOpenByOrder(config.terminalId, orderId)
-        return AcquirerCallbackParser.parsePayCallback(uri, config, session)
+        return AcquirerCallbackParser.parsePayCallback(uri, config, session, extras)
     }
 
     /**

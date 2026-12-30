@@ -45,9 +45,43 @@ class TicktapCardTap internal constructor(
         /** Short metadata key carrying [uidLast4] (diagnostics). */
         const val META_UID_LAST4 = "ticktapUidLast4"
 
-        /** Callback query params (acquirer → kiosk → initiator). */
+        /**
+         * Legacy (≤1.7.0) callback query params. Since 1.7.1 the tap is never put on the deep-link URI:
+         * Android's system_server logs the full data URI of every activity start (`ActivityTaskManager: START
+         * u0 {act=VIEW dat=…}`), so a link in the query string ends up in logcat. Senders put it in Intent
+         * extras ([EXTRA_NFC_URL] / [EXTRA_UID]), which the system logs only as "(has extras)". Receivers still
+         * accept these params from an old sender (that sender already leaked it; refusing would only lose the tap).
+         */
         const val PARAM_NFC_URL = "nfcUrl"
         const val PARAM_UID = "uid"
+
+        /** Intent extra (String) with the signed link, on the pay_result callback intent (1.7.1+). */
+        const val EXTRA_NFC_URL = "nfcUrl"
+
+        /** Intent extra (String) with the card UID or its last four, on the pay_result callback intent (1.7.1+). */
+        const val EXTRA_UID = "uid"
+
+        /**
+         * The tap of a TICKTAP_CARD callback: Intent extras first, the legacy query params of an old sender
+         * otherwise. Null when neither carries a well-formed TickTap link.
+         */
+        @JvmStatic
+        fun fromCallback(extraNfcUrl: String?, extraUid: String?, uriNfcUrl: String?, uriUid: String?): TicktapCardTap? {
+            if (!extraNfcUrl.isNullOrBlank()) return fromCallback(extraNfcUrl, extraUid)
+            return fromCallback(uriNfcUrl, uriUid)
+        }
+
+        /** Whether a deep link would carry the tap in its query string (a 1.7.0-style leak). */
+        @JvmStatic
+        fun linkCarriesTap(link: String?): Boolean {
+            if (link.isNullOrEmpty()) return false
+            val q = link.indexOf('?')
+            if (q < 0) return false
+            return link.substring(q + 1).split('&').any { pair ->
+                val name = pair.substringBefore('=')
+                name.equals(PARAM_NFC_URL, ignoreCase = true) || name.equals(PARAM_UID, ignoreCase = true)
+            } || link.contains("picc_data", ignoreCase = true)
+        }
 
         private const val MAX_URL_LENGTH = 1024
         private const val MAX_PARAM_LENGTH = 256

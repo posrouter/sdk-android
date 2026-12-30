@@ -43,14 +43,15 @@ When the spec moves to **V1.7**, the next SDK line starts at **1.7.0** (even if 
 | **1.6.18** | Relay-only results: no synthesised void cancel / `cancelReason`; a pay is never queued for replay (`NOT_CONNECTED` / `PUBLISH_FAILED` fail at once); a late `APPROVED` supersedes an earlier non-approval |
 | **1.6.20** | `onClaimed` also when initiator and terminal share a lane; acquirer callback `previous_attempt` / `sibling_order_id` → `metadata.previousAttempt` / `siblingOrderId` |
 | **1.7.0** | Number given by Arik 2026-12-31 (wire spec still V1.6; 1.6.21/1.6.22 skipped). Host decides remote refund (`hostStopsAcquirer`), result resend, `failureReason`, TickTap card handed back by the acquirer (`acceptTicktapCard` → `PaymentResult.ticktapCard`) |
+| **1.7.1** | Number given by Arik 2026-12-31. TickTap card link travels in Intent extras, never in the callback deep-link URI (system_server logs it); `deliverAcquirerCallback(intent)` / `parseAcquirerCallback(intent)` |
 
-Partners on **≤ 1.0.2** should treat **1.6.3+** as the upgrade target (see [MIGRATION.md](MIGRATION.md)); current publish line is **1.7.0**. The interim label `1.0.3` was never published.
+Partners on **≤ 1.0.2** should treat **1.6.3+** as the upgrade target (see [MIGRATION.md](MIGRATION.md)); current publish line is **1.7.1**. The interim label `1.0.3` was never published.
 
 ## Where the version is set
 
 ```properties
 # sdk-android/gradle.properties
-POSROUTER_VERSION=1.7.0
+POSROUTER_VERSION=1.7.1
 ```
 
 Publish:
@@ -62,7 +63,7 @@ Publish:
 Partners:
 
 ```kotlin
-implementation("com.posrouter:posrouter:1.7.0")
+implementation("com.posrouter:posrouter:1.7.1")
 ```
 
 ## Spec reference in code

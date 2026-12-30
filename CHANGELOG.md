@@ -3,6 +3,24 @@
 Newest first. Version numbers are given by Arik at release time; "Unreleased" = on `main`, not published
 (GitHub Packages / JitPack tag / mavenLocal). Older releases: see docs/VERSIONING.md.
 
+## 1.7.1 (2026-12-31, number given by Arik — "现在改，1.7.1")
+
+### TickTap card link no longer in the deep-link URI (NZPOS-TTCARD-001)
+- Android's system_server logs the full data URI of every activity start (`ActivityTaskManager: START u0
+  {act=VIEW dat=…}`), so in 1.7.0 the signed link in `…pay_result?…&nfcUrl=…` showed up in logcat (seen on P3:
+  `adb logcat | grep picc_data` = 2 hits per tap, acquirer → kiosk and kiosk → POS).
+- From 1.7.1 senders put the tap in **Intent extras** `TicktapCardTap.EXTRA_NFC_URL` (`nfcUrl`) /
+  `EXTRA_UID` (`uid`); the URI keeps `status=TICKTAP_CARD` and everything else. The system logs extras only as
+  "(has extras)".
+- New overloads: `POSRouter.deliverAcquirerCallback(intent: Intent)`, `deliverAcquirerCallback(uri, extras)`,
+  `parseAcquirerCallback(intent)`, `parseAcquirerCallback(uri, extras)`. **Receivers must pass the intent**
+  (or its extras) or the tap arrives as `TICKTAP_CARD_LINK_INVALID`. The `Uri`-only calls still work for
+  everything else.
+- Backward compatible on receive: a 1.7.0-style sender (link in the query) is still accepted — that sender has
+  already leaked it; dropping the tap would not undo that. Extras win when both are present.
+- `TicktapCardTap.fromCallback(extraNfcUrl, extraUid, uriNfcUrl, uriUid)` and `linkCarriesTap(link)` (tests /
+  guards). Tests: `TicktapCardTapTest` +4.
+
 ## 1.7.0 (2026-12-31, number given by Arik — 1.6.21 / 1.6.22 skipped; 1.6.21 sits in mavenLocal from the abandoned `usb-link` branch)
 
 Everything on `main` since 1.6.20 (a506d60), plus:
