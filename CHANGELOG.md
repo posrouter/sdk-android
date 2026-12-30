@@ -3,7 +3,7 @@
 Newest first. Version numbers are given by Arik at release time; "Unreleased" = on `main`, not published
 (GitHub Packages / JitPack tag / mavenLocal). Older releases: see docs/VERSIONING.md.
 
-## Unreleased (planned 1.6.22 — 1.6.21 is skipped: that number sits in mavenLocal from the abandoned `usb-link` branch)
+## 1.7.0 (2026-12-31, number given by Arik — 1.6.21 / 1.6.22 skipped; 1.6.21 sits in mavenLocal from the abandoned `usb-link` branch)
 
 Everything on `main` since 1.6.20 (a506d60), plus:
 
